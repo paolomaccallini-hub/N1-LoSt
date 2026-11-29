@@ -64,7 +64,7 @@ po/*~
 # RStudio Connect folder
 rsconnect/
 
-# LaTeX build files (add these lines to the repository .gitignore)
+# LaTeX build files 
 paper/*.aux
 paper/*.bbl
 paper/*.blg

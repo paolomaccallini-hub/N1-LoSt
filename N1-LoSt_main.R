@@ -587,6 +587,13 @@ EEG<-EEG_func()
 year<-1979 # year of birth
 fNIRS<-fNIRS_func(year)
 #
+#---- Data from Model ME -------------------------------------------------------
+#
+# Read
+#
+file.name<-file.path("Output","Study_Model_Me","Model_Me_6_1_BestFit_TG_Work.a","Model_Me_6_1_BestFit_TG_Work.a_data.csv")
+ModelME<-read.csv(file.name,header=T,sep=",")
+#
 #---- Merge all data -----------------------------------------------------------
 #
 mydata<-merge.data.frame(Score,myHRVdata,by.y="date",all.x=T)
@@ -603,6 +610,7 @@ mydata<-merge.data.frame(mydata,ShellyTurbo,by="date",all.x=T)
 mydata<-merge.data.frame(mydata,EEG,by="date",all.x=T)
 mydata<-merge.data.frame(mydata,fNIRS,by="date",all.x=T)
 mydata<-merge.data.frame(mydata,LeanTest,by="date",all.x=T)
+mydata<-merge.data.frame(mydata,ModelME,by="date",all.x=T)
 mydata<-mydata[order(mydata$date), ] # order by date
 #
 # Create a variable with total daily seconds of calls (cellular network + Whatsapp)

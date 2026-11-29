@@ -882,9 +882,13 @@ dsel<-"Black Globe"
 cv<-c("TG","AH","TAmean","AQI","Pressure","Clouds")
 tp<-"multinomial"
 al<-0.05
-ds<-c(0)
+ds<-c(0,1,2)
 fm<-c("gaussian","binomial")
 DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=3)
+
+DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=0.05,data.select=dsel,days=ds,
+        family=c("binomial","gaussian"),unit.t=1,weights="fixed",df.lag=4,same.day=NULL) 
+
 #
 evs<-c("Score_m","Score_T")
 dsel<-"Bresser"
@@ -899,41 +903,56 @@ DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days
 #
 evs<-c("Score_m","PEM","notafk","Alpha")
 dsel<-"Exertion 1"
-cv<-c("Work.a*WL.bin")
+cv<-c("Work.a*WL.bin","TAmean")
 tp<-"multinomial"
 al<-0.05
-ds<-c(0,1,2,4,8)
+ds<-c(0,1,2,4,8,21)
 fm<-c("gaussian","binomial")
-DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=1)
+for (w in c("fixed","lags")) {
+  DynaReg_2(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,
+            days=ds,family=fm,unit.t=1,same_day=NULL,weight_model=w)   
+}
 #
+
+
+
+
 evs<-c("Score_m","Score_T","notafk","mean.Delta.HR","Alpha","SDNN","MAP","PEM")
 dsel<-"Exertion 2"
 cv<-c("Work.a*WL.vol")
 tp<-"multinomial"
 al<-0.05
-ds<-c(0,1,2,4,8)
+ds<-c(0,1,2,4,8,16)
 fm<-c("gaussian","binomial")
-DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=1)
+for (w in c("fixed","lags")) {
+  DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=0.05,data.select=dsel,days=ds,
+          family=c("binomial","gaussian"),unit.t=1,weights=w,df.lag=4,same.day=NULL)   
+}
 #
 evs<-c("max.Delta.HR","min.Delta.Sys")
 dsel<-"Exertion 4"
-cv<-c("Work.a*WL.vol","LT","LT.hour")
+cv<-c("Work.a*WL.vol")
 tp<-"multinomial"
 al<-0.05
-ds<-c(0,1,14)
+ds<-c(0,1,2,4,8,16)
 fm<-c("gaussian","binomial")
-DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=1)
+for (w in c("fixed","lags")) {
+  DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=0.05,data.select=dsel,days=ds,
+          family=c("binomial","gaussian"),unit.t=1,weights=w,df.lag=4,same.day=c("LT","LT.hour"))   
+}
 #
 mydata<-subset.data.frame(mydata0,LT==10) # restrict to 10-minute lean tests
 evs<-c("max.Delta.HR","min.Delta.Sys")
 dsel<-"Exertion 5"
-cv<-c("Work.a*WL.vol","LT.hour")
+cv<-c("Work.a*WL.vol")
 tp<-"multinomial"
 al<-0.05
-ds<-c(0,1,14)
+ds<-c(0,1,2,4,8,16)
 fm<-c("gaussian","binomial")
-DynaReg(mydata,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=1)
-#
+for (w in c("fixed","lags")) {
+  DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=0.05,data.select=dsel,days=ds,
+          family=c("binomial","gaussian"),unit.t=1,weights=w,df.lag=4,same.day=c("LT.hour"))   
+}
 #
 evs<-c("Score_m","Score_T","notafk","mean.Delta.HR","Alpha","SDNN","MAP","PEM")
 dsel<-"Exertion 6"
@@ -960,9 +979,12 @@ cv<-c("Provigil","Bupropion",
       "Nimodipine","Compression.suit","TAmean")
 tp<-"multinomial"
 al<-0.05
-ds<-c(0,1,2,8,16,32)
+ds<-c(0,1,2,8,16,24,32)
 fm<-c("gaussian","binomial")
-DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=1)
+for (w in c("fixed","lags")) {
+  DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=0.05,data.select=dsel,days=ds,
+          family=c("binomial","gaussian"),unit.t=1,weights=w,df.lag=4,same.day=NULL)   
+}
 #
 evs<-c("Score_m","Score_T","Steps.C","notafk","mean.Delta.HR")
 dsel<-"Drugs 2"
@@ -972,9 +994,12 @@ cv<-c("Provigil","Bupropion","Aniracetam","D_serine","Sarcosine",
       "Ketotifen","Etilefrine","TG","Steps.C")
 tp<-"multinomial"
 al<-0.05
-ds<-c(0,1,2,8,16,32)
+ds<-c(0,1,2,8,16,24,32)
 fm<-c("gaussian","binomial")
-DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=1)
+for (w in c("fixed","lags")) {
+  DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=0.05,data.select=dsel,days=ds,
+          family=c("binomial","gaussian"),unit.t=1,weights=w,df.lag=4,same.day=NULL)   
+}
 #
 evs<-c("Alpha","Score_m")
 dsel<-"Drugs 3"
@@ -984,7 +1009,10 @@ tp<-"multinomial"
 al<-0.05
 ds<-c(0,1,2,8,16,32)
 fm<-c("gaussian","binomial")
-DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=al,data.select=dsel,days=ds,family=fm,unit.t=1)
+for (w in c("fixed","lags")) {
+  DynaReg(mydata0,exit.vs=evs,covariates=cv,type=tp,alpha=0.05,data.select=dsel,days=ds,
+          family=c("binomial","gaussian"),unit.t=1,weights=w,df.lag=4,same.day=NULL)   
+}
 #
 evs<-c("Score_m","Score_T","Steps.C")
 dsel<-"Supplements"
@@ -1152,3 +1180,10 @@ end<-0
 type<-"EEG"
 nd<-10
 Data.plot(mydata,nd,variables,start,end,folder_path,type)
+#
+variables<-c("date","Score_m","rate","substrate")
+start<-"2024-01-29"
+end<-0
+type<-"Model ME"
+nd<-10
+Data.plot(mydata,nd,variables,start,end,folder_path,type,detrend=T)

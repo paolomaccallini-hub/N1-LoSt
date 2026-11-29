@@ -59,6 +59,10 @@ set.seed(12) # seed
 OWM_key<-c()
 OWM_key<-c(Sys.getenv("OWM_key1"),Sys.getenv("OWM_key2"))
 if (any(OWM_key=="")) warning("OpenWeather API keys not found in .Renviron")
+
+file.exists(".Renviron")        # is the file here?
+nchar(Sys.getenv("OWM_key1"))   # 0 = key not loaded
+
 #
 #---- TimeStamp handling ------------------------------------------------------
 #
@@ -1100,7 +1104,7 @@ EEG_func<-function() {
   # Remove fNIRS readings
   #
   Channels<-c("RAW_TP9","RAW_AF7","RAW_AF8","RAW_TP10")
-  hour_co<-17
+  hour_co<-20
   eeg.data<-list()
   EEG.hour<-c()
   k<-1
@@ -1343,7 +1347,7 @@ fNIRS_func<-function(year) {
   #
   # Store each recording in a list, only readings before 'hour_co' and only one for day
   #
-  hour_co<-17
+  hour_co<-20
   fNIRS.data<-list()
   fNIRS.hour<-c()
   k<-1
@@ -2964,10 +2968,17 @@ CoReRaPCA<-function(mydata,exit.v,data.select,nd) {
 # days = a vector of days used for regression against weighted covariates (see methods)
 # family = either "binomial" or "gaussian" or both (as a vector)
 # unit.t = number of days for the non-overlapping moving mean, default is 1
+# same_day = variables entering every model with their value of the same day as the
+#            exit variable (not weighted, not tested); they must not be in covariates
+# weight_model = "fixed": for each value d of days, the covariate is averaged over a window
+#                of d days, with linearly decreasing weights (default, as before);
+#                "lags": each model contains the covariate at all lags from 0 to max(days),
+#                each with its own coefficient (unconstrained distributed lag model), and
+#                the columns of the results give the effect of the covariate d days before
 #
-DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
-                  data.select=NA,days,family=c("binomial","gaussian"),
-                  unit.t=1) {
+DynaReg_2<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
+                    data.select=NA,days,family=c("binomial","gaussian"),
+                    unit.t=1,same_day=NULL,weight_model="fixed") {
   #
   # Create output folders, if not present
   #
@@ -3020,7 +3031,8 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
   #
   # Work on covariates
   #
-  mydata.cov<-subset.data.frame(mydata0,select=covariates)
+  if (any(same_day %in% covariates)) stop("same_day variables must not be in covariates")
+  mydata.cov<-subset.data.frame(mydata0,select=c(covariates,same_day)) # same_day after covariates
   #
   # Create the matrix that will contain regression coefficients
   #
@@ -3071,7 +3083,7 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
     #
     # Clear folder from previous run
     #
-    exit_path<-file.path(folder_path,paste0(exit.v,"_",unit.t))
+    exit_path<-file.path(folder_path,paste0(exit.v,"_",unit.t,"_",weight_model))
     if (dir.exists(exit_path)) unlink(exit_path,recursive=T)
     dir.create(exit_path)
     #
@@ -3080,7 +3092,7 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
     mydata<-mydata.cov
     mydata[[exit.v]]<-mydata0[[exit.v]]
     temp<-setdiff(covariates,exit.v)
-    mydata<-subset.data.frame(mydata,select=c(temp,exit.v))
+    mydata<-subset.data.frame(mydata,select=c(temp,same_day,exit.v)) # covariates first
     #
     # Non-overlapping moving mean and remove NaN
     #
@@ -3127,32 +3139,82 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
       p.mat<-myresults
       p.mat.all<-p.mat
       index<-1 # column for the number of days
-      for (nd in days) { 
-        k<-max(nd,1) # window length: 1 day for nd = 0
-        lag<-if (nd==0) 0 else 1 # nd = 0: today; nd >= 1: the nd days before today
-        weights<-seq(from=0,to=1,length.out=MAXnd) # for the weighted mean
-        weights<-weights[(MAXnd-k+1):MAXnd] # take last k values
-        mydata2<-mydata
-        #
-        # weighted mean and normalization
-        #
-        for (j in seq_along(temp)) {
-          mydata2[,j]<-runner(x=mydata[,j],k=k,lag=lag,f=function(x) {
-            if (length(x)<k || all(is.na(x))) return(NA_real_)
-            mask<-!is.na(x)
-            wx<-weights[mask]
-            weighted.mean(x[mask],wx)
-          })
-          mydata2[,j]<-as.numeric(scale(mydata2[,j])) # normalization
+      #
+      # Log of all the models, with their summary
+      #
+      log.file<-file.path(exit_path,paste0(type,"_models_",exit.v,"_",fam,"_",unit.t,".log"))
+      cat(paste0(format(Sys.time(),"%Y-%m-%d %H:%M:%S")," | exit: ",exit.v," | family: ",fam,
+                 " | type: ",type," | weight_model: ",weight_model," | unit.t: ",unit.t,
+                 " | lags of exit: ",nlag," | same_day: ",
+                 if (is.null(same_day)) "none" else paste(same_day,collapse=", "),"\n"),file=log.file)
+      log.model<-function(model,label) {
+        out<-c("",strrep("=",60),label,strrep("=",60))
+        if (inherits(model,"try-error")) {
+          out<-c(out,paste("Not estimated:",trimws(model)))
+        } else {
+          out<-c(out,capture.output(summary(model)))
+          if (inherits(model,"glm")) { # overall test, which summary() does not give for glm
+            p<-pchisq(model$null.deviance-model$deviance,model$df.null-model$df.residual,lower.tail=FALSE)
+            out<-c(out,paste0("Likelihood-ratio test against the null model, p-value: ",signif(p,4)))
+          }
         }
+        cat(out,file=log.file,sep="\n",append=TRUE)
+      }
+      #
+      # lagged covariates (if selected), and normalization
+      #
+      if (weight_model=="lags") {
+        maxlag<-max(days)
+        mydata2<-mydata
+        for (j in seq_along(temp)) {
+          for (ld in seq_len(maxlag)) { # empty when maxlag = 0
+            lagname<-paste0(temp[j],".Lag",ld) # e.g. TG.Lag3
+            mydata2[[lagname]]<-dplyr::lag(mydata[,j],ld)
+          }
+        }
+      }
+      for (nd in days) { 
+        #
+        # weighted mean (if selected), and normalization
+        #
+        if (weight_model=="fixed") {
+          k<-max(nd,1) # window length: 1 day for nd = 0
+          lag<-if (nd==0) 0 else 1 # nd = 0: today; nd >= 1: the nd days before today
+          weights<-seq(from=0,to=1,length.out=MAXnd) # for the weighted mean
+          weights<-weights[(MAXnd-k+1):MAXnd] # take last k values
+          mydata2<-mydata # same_day columns stay as they are (only the first columns are weighted)
+          for (j in seq_along(temp)) {
+            mydata2[,j]<-runner(x=mydata[,j],k=k,lag=lag,f=function(x) {
+              if (length(x)<k || all(is.na(x))) return(NA_real_)
+              mask<-!is.na(x)
+              wx<-weights[mask]
+              weighted.mean(x[mask],wx)
+            })
+            mydata2[,j]<-as.numeric(scale(mydata2[,j])) # normalization
+          }  
+        } 
         #
         # Add time and lagged exit variable as regressors (dynamic regression)
+        # and variables in same_day, if present
         #
         mydata2$t<-seq(1,nrow(mydata2),by=1)
         DynCov<-"+t"
         for (nl in seq_len(nlag)) {
           mydata2[[paste0("Lag",nl)]]<-dplyr::lag(mydata2[[exit.v]],nl)  
           DynCov<-paste0(DynCov,"+Lag",nl)
+        }
+        if (!is.null(same_day)) {
+          DynCov<-paste0(DynCov,paste0("+",same_day,collapse="")) # same-day variables in the models
+        }
+        #
+        # Terms of each covariate in the models, and the coefficient reported in this column
+        #
+        if (weight_model=="lags") {
+          lagterms<-function(v) paste(c(v,if (maxlag>0) paste0(v,".Lag",seq_len(maxlag))),collapse="+") # lags 0 to maxlag
+          coefname<-function(v) if (nd==0) v else paste0(v,".Lag",nd) # lag nd
+        } else {
+          lagterms<-function(v) v
+          coefname<-function(v) v
         }
         #
         # Regressions
@@ -3162,7 +3224,7 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
           if (type=="marginal") {
             #
             if (fam=="binomial") {
-              form<-as.formula(paste("exit.v.b~",colnames(mydata2)[j],DynCov))
+              form<-as.formula(paste("exit.v.b~",lagterms(temp[j]),DynCov))
               model<-try(glm(form,data=mydata2,family=binomial))
               if (inherits(model,"try-error")) {
                 message("Skipped: ",exit.v," ~ ",colnames(mydata2)[j],", nd = ",nd," (",trimws(model),")")
@@ -3172,7 +3234,7 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
                 myresults.all[j,(index+1)]<-"NE"
               } 
             } else if (fam=="gaussian") {
-              form<-as.formula(paste(exit.v,"~",colnames(mydata2)[j],DynCov))
+              form<-as.formula(paste(exit.v,"~",lagterms(temp[j]),DynCov))
               model<-try(lm(form,data=mydata2))
               if (inherits(model,"try-error")) {
                 message("Skipped: ",exit.v," ~ ",colnames(mydata2)[j],", nd = ",nd," (",trimws(model),")")
@@ -3182,9 +3244,16 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
                 myresults.all[j,(index+1)]<-"NE"
               }
             } 
+            #
+            # Log the model (in lags mode the model is the same for every nd: logged once)
+            #
+            if (weight_model=="fixed" || nd==days[1]) {
+              lab<-if (weight_model=="lags") paste0("lags 0-",maxlag) else paste0("window ",nd)
+              log.model(model,paste0(temp[j],", ",lab))
+            }
             if (is.na(p.mat[j,(index+1)])) {
               cf<-summary(model)$coefficients
-              a<-which(rownames(cf)==colnames(mydata2)[j])
+              a<-which(rownames(cf)==coefname(temp[j]))
               if (length(a)!=0) {
                 p.mat.all[j,(index+1)]<-cf[a,4]
                 myresults.all[j,(index+1)]<-cf[a,1]
@@ -3200,7 +3269,7 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
             #
           } else if (type=="multinomial") {
             #
-            string<-paste(temp,collapse="+")
+            string<-paste(sapply(temp,lagterms),collapse="+")
             #
             if (fam=="binomial") {
               form<-as.formula(paste("exit.v.b~",string,DynCov))
@@ -3223,9 +3292,16 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
                 myresults.all[j,(index+1)]<-"NE" 
               } 
             }
+            #
+            # Log the model (once for each window, or once in lags mode)
+            #
+            if (j==1 && (weight_model=="fixed" || nd==days[1])) {
+              lab<-if (weight_model=="lags") paste0("lags 0-",maxlag) else paste0("window ",nd)
+              log.model(model,paste0("all covariates: ",paste(temp,collapse=", "),", ",lab))
+            }
             if (is.na(p.mat[j,(index+1)])) {
               cf<-summary(model)$coefficients
-              a<-which(rownames(cf)==colnames(mydata2)[j])
+              a<-which(rownames(cf)==coefname(temp[j]))
               if (length(a)!=0) {
                 p.mat.all[j,(index+1)]<-cf[a,4] 
                 myresults.all[j,(index+1)]<-cf[a,1] 
@@ -3252,7 +3328,7 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
               file.name<-paste0(exit.v,"_",colnames(mydata2)[j],"_",nd,"_",fam,"_",unit.t,".png")
               file.name<-file.path(exit_path,"plots_nominal",file.name)
               png(file.name,width=800,height=400)
-              a<-try(crPlots(model,terms=colnames(mydata2)[j],ylab=exit.v),silent=T)
+              a<-try(crPlots(model,terms=coefname(temp[j]),ylab=exit.v),silent=T)
               if (!inherits(a,"try-error")) {
                 if (unit.t>1) {
                   title(main=paste0("Dynamic regression for ",nd," units of ",unit.t," days (",fam,")"))  
@@ -3317,6 +3393,550 @@ DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
     }
   }
 }
+#
+#
+#---- Dynamic regressions ------------------------------------------------------
+#
+# exit.vs = one or more exit variables
+# covariates = all the covariates (interactions with * are admitted)
+# type = either "marginal" or "multinomial"
+# alpha = cut off for significance, default is 0.05
+# data.selec = a string that will be used to build the dedicated folders
+# days = a vector of days used for regression against weighted covariates (see methods)
+# family = either "binomial" or "gaussian" or both (as a vector)
+# unit.t = number of days for the non-overlapping moving mean, default is 1
+# weights = "fixed": for each value d of days, the covariate is averaged over a window
+#           of d days, with linearly decreasing weights (default, as before);
+#           "lags": the weights are estimated from the data as a smooth lag-response
+#           curve (distributed lag model, package dlnm) over lags 0 to max(days), and
+#           the columns of the results give the effect of the covariate d days before
+# df.lag = degrees of freedom of the lag-response curve (weights = "lags" only)
+# same.day = covariates used only for adjustment, on the same day as the exit variable:
+#            they are not averaged over windows nor lagged, they enter every model,
+#            and they do not appear in the results (e.g. the duration of the lean test
+#            when the exit variable is a lean-test measure). Do not include it in 
+#            covariates. Default: none
+#
+DynaReg<-function(mydata0,exit.vs,covariates,type="marginal",alpha=0.05,
+                  data.select=NA,days,family=c("binomial","gaussian"),
+                  unit.t=1,weights="fixed",df.lag=4,same.day=NULL) {
+  #
+  if (weights=="lags") library(dlnm)
+  #
+  # One line of the models log: sample size, fit, overall p value of the model, and
+  # p value of the covariates beyond the dynamic terms (time, lags of the exit
+  # variable, same-day covariates), from a nested test on the same days
+  #
+  model.line<-function(model,base.terms,label) {
+    if (inherits(model,"try-error")) return(paste(label,"| not estimated:",trimws(model)))
+    mf<-model.frame(model)
+    base.form<-as.formula(paste(names(mf)[1],"~",if (length(base.terms)>0) paste(base.terms,collapse="+") else "1"))
+    if (inherits(model,"glm")) {
+      base<-glm(base.form,data=mf,family=binomial)
+      p.all<-pchisq(model$null.deviance-model$deviance,model$df.null-model$df.residual,lower.tail=FALSE)
+      p.cov<-anova(base,model,test="LRT")[2,"Pr(>Chi)"]
+      fit<-sprintf("AIC=%.1f",AIC(model))
+    } else {
+      base<-lm(base.form,data=mf)
+      f<-summary(model)$fstatistic
+      p.all<-pf(f[1],f[2],f[3],lower.tail=FALSE)
+      p.cov<-anova(base,model)[2,"Pr(>F)"]
+      fit<-sprintf("R2adj=%.3f",summary(model)$adj.r.squared)
+    }
+    sprintf("%s | n=%d | %s | p(model)=%.3g | p(covariates)=%.3g | %s",
+            label,nobs(model),fit,p.all,p.cov,gsub("\\s+"," ",paste(deparse(formula(model)),collapse="")))
+  }
+  #
+  # Create output folders, if not present
+  #
+  folder<-"Output/Dynamic Regression"
+  folder_path<-file.path(current_dir,folder)  
+  if(!dir.exists(folder_path)) {
+    dir.create(folder_path) 
+  }
+  #
+  if (type=="marginal") {
+    folder<-"Output/Dynamic Regression/Marginal"
+    folder_path<-file.path(current_dir,folder)  
+    if(!dir.exists(folder_path)) {
+      dir.create(folder_path) 
+    }  
+  } else if (type=="multinomial") {
+    folder<-"Output/Dynamic Regression/Multinomial"
+    folder_path<-file.path(current_dir,folder)  
+    if(!dir.exists(folder_path)) {
+      dir.create(folder_path) 
+    } 
+    folder_path<-file.path(folder_path,data.select)  
+    if(!dir.exists(folder_path)) {
+      dir.create(folder_path) 
+    } 
+  }
+  #
+  # Linear degrading effect of covariates
+  #
+  MAXnd<-32 # we assume that the effects of covariates degrades linearly and is zero at day MAXnd 
+  days<-days[days<=MAXnd]
+  #
+  # Are there any interactions among covariates? (all lower-order terms are added)
+  #
+  for (cv in covariates[grepl("*",covariates,fixed=TRUE)]) {
+    vars<-trimws(strsplit(cv,"*",fixed=TRUE)[[1]])
+    if (!all(vars %in% names(mydata0))) stop("unknown variable in ",cv)
+    covariates<-setdiff(covariates,cv)
+    for (k in 2:length(vars)) { # all products of 2, 3, ... variables
+      for (s in combn(vars,k,simplify=FALSE)) {
+        name<-paste(s,collapse="_x_")
+        x<-rep(1,nrow(mydata0))
+        for (v in s) x<-x*(mydata0[[v]]-mean(mydata0[[v]],na.rm=TRUE)) # centred product
+        mydata0[[name]]<-x
+        covariates<-c(covariates,name)
+      }
+    }
+    covariates<-unique(c(covariates,vars)) # main effects
+  }
+  #
+  # Work on covariates (same-day covariates are processed in the same way, but kept apart)
+  #
+  if (any(same.day %in% covariates)) stop("a variable cannot be both in covariates and in same.day")
+  if (!all(same.day %in% names(mydata0))) stop("unknown variable in same.day")
+  mydata.cov<-subset.data.frame(mydata0,select=c(covariates,same.day))
+  #
+  # Create the matrix that will contain regression coefficients
+  #
+  NC<-length(covariates)
+  results<-matrix(NA,nrow=NC,ncol=(length(days)+5))
+  if (unit.t>1) {
+    colnames(results)<-c("variable",days,"units on","units off","size","sd/mean")  
+  } else {
+    colnames(results)<-c("variable",days,"days on","days off","size","sd/mean")
+  }
+  results[,1]<-covariates
+  #
+  # Add units on, units off, and coefficient of variance 
+  #
+  for (j in 1:NC) { # only the covariates (the first NC columns)
+    #
+    if (sum(mydata.cov[,j]<0,na.rm=T)==0) {
+      results[j,(length(days)+2)]<-sum(mydata.cov[,j]>0,na.rm=T)
+      results[j,(length(days)+3)]<-sum(mydata.cov[,j]==0,na.rm=T)  
+    }
+    results[j,(length(days)+4)]<-sum(!is.na(mydata.cov[,j]))
+    #
+    if (mean(mydata.cov[,j],na.rm=T)!=0) {
+      results[j,(length(days)+5)]<-round(sd(mydata.cov[,j],na.rm=T)/mean(mydata.cov[,j],na.rm=T),2)  
+    } else {
+      results[j,(length(days)+5)]<-NA
+    }
+  }
+  #
+  # Remove NaN, impute missing values, and detrend
+  #
+  t<-seq(1,nrow(mydata.cov),by=1)
+  for (j in 1:ncol(mydata.cov)) {
+    mydata.cov[,j][is.nan(mydata.cov[,j])]<-NA
+    mydata.cov[,j]<-zoo::na.approx(mydata.cov[,j],maxgap=5,na.rm=FALSE)
+    mydata.cov[,j]<-residuals(lm(mydata.cov[,j]~t,na.action=na.exclude))
+  }
+  #
+  # Scale 
+  #
+  for (j in 1:ncol(mydata.cov)) {
+    mydata.cov[,j]<-as.numeric(scale(mydata.cov[,j]))
+  }
+  #
+  # Select exit variable
+  #
+  for (exit.v in exit.vs) {
+    #
+    # Clear folder from previous run
+    #
+    exit_path<-file.path(folder_path,paste0(exit.v,"_",unit.t,if (weights=="lags") "_lags" else ""))
+    if (dir.exists(exit_path)) unlink(exit_path,recursive=T)
+    dir.create(exit_path)
+    #
+    # Add exit variable to the covariates
+    #
+    mydata<-mydata.cov
+    mydata[[exit.v]]<-mydata0[[exit.v]]
+    temp<-setdiff(covariates,exit.v)
+    mydata<-subset.data.frame(mydata,select=c(temp,same.day,exit.v)) # covariates first
+    SameDay<-paste0("+",same.day,collapse="") # same-day covariates in the formulas
+    if (length(same.day)==0) SameDay<-""
+    #
+    # Non-overlapping moving mean and remove NaN
+    #
+    if (unit.t>1) {
+      mydata2<-mydata[seq(unit.t,nrow(mydata),by=unit.t),]
+      for (j in 1:ncol(mydata)) {
+        mydata2[,j]<-runner(mydata[,j],k=unit.t,at=seq(unit.t,nrow(mydata),by=unit.t),
+                            f=function(x) mean(x,na.rm=TRUE)) 
+      }
+      mydata<-mydata2 
+    }
+    #
+    # Edit matrices for results
+    #
+    index<-which(results[,1]%in%temp)
+    results2<-results[index,,drop=FALSE]
+    #
+    # Calculate the number of lags to consider in dynamic regression 
+    # on detrended exit variable
+    #
+    y<-mydata[[exit.v]]
+    tt<-seq_along(y)
+    y.d<-residuals(lm(y~tt,na.action=na.exclude))
+    nlag<-ar(y.d,order.max=30,na.action=na.pass)$order
+    message(exit.v,": ",nlag," lags")
+    writeLines(as.character(nlag),file.path(exit_path,"n_lags.txt"))
+    #
+    # Scale exit.v
+    #
+    mydata[[exit.v]]<-as.numeric(scale(mydata[[exit.v]]))
+    #
+    # Convert exit.v into a binary variable
+    #
+    mydata$exit.v.b<-as.integer(mydata[[exit.v]]>=mean(mydata[[exit.v]],na.rm=T))
+    #
+    # Regressions 
+    #
+    for (fam in family) {
+      #
+      # Regressions
+      #
+      myresults<-results2
+      myresults.all<-myresults
+      p.mat<-myresults
+      p.mat.all<-p.mat
+      index<-1 # column for the number of days
+      #
+      # Log of all the models of this exit variable and family
+      #
+      log.file<-file.path(exit_path,paste0(type,"_models_",exit.v,"_",fam,"_",unit.t,".log"))
+      cat(paste0(format(Sys.time(),"%Y-%m-%d %H:%M:%S")," | exit: ",exit.v," | family: ",fam,
+                 " | type: ",type," | weights: ",weights," | unit.t: ",unit.t," | lags of exit: ",nlag,
+                 " | same day: ",if (length(same.day)>0) paste(same.day,collapse=", ") else "none","\n"),
+          file=log.file)
+      add.log<-function(line) cat(line,"\n",file=log.file,append=TRUE,sep="")
+      #
+      if (weights=="fixed") {
+        #
+        #---- Fixed weights: one model for each window of nd days ----------------
+        #
+        for (nd in days) { 
+          k<-max(nd,1) # window length: 1 day for nd = 0
+          lag<-if (nd==0) 0 else 1 # nd = 0: today; nd >= 1: the nd days before today
+          weights.w<-seq(from=0,to=1,length.out=MAXnd) # for the weighted mean
+          weights.w<-weights.w[(MAXnd-k+1):MAXnd] # take last k values
+          mydata2<-mydata
+          #
+          # weighted mean and normalization
+          #
+          for (j in seq_along(temp)) {
+            mydata2[,j]<-runner(x=mydata[,j],k=k,lag=lag,f=function(x) {
+              if (length(x)<k || all(is.na(x))) return(NA_real_)
+              mask<-!is.na(x)
+              wx<-weights.w[mask]
+              weighted.mean(x[mask],wx)
+            })
+            mydata2[,j]<-as.numeric(scale(mydata2[,j])) # normalization
+          }
+          #
+          # Add time and lagged exit variable as regressors (dynamic regression)
+          #
+          mydata2$t<-seq(1,nrow(mydata2),by=1)
+          DynCov<-paste0("+t",SameDay)
+          for (nl in seq_len(nlag)) {
+            mydata2[[paste0("Lag",nl)]]<-dplyr::lag(mydata2[[exit.v]],nl)  
+            DynCov<-paste0(DynCov,"+Lag",nl)
+          }
+          base.terms<-strsplit(sub("^\\+","",DynCov),"+",fixed=TRUE)[[1]] # dynamic terms
+          #
+          # Regressions
+          #
+          for (j in seq_along(temp)) {
+            #
+            if (type=="marginal") {
+              #
+              if (fam=="binomial") {
+                form<-as.formula(paste("exit.v.b~",colnames(mydata2)[j],DynCov))
+                model<-try(glm(form,data=mydata2,family=binomial))
+                if (inherits(model,"try-error")) {
+                  message("Skipped: ",exit.v," ~ ",colnames(mydata2)[j],", nd = ",nd," (",trimws(model),")")
+                  p.mat[j,(index+1)]<-"NE" 
+                  p.mat.all[j,(index+1)]<-"NE" 
+                  myresults[j,(index+1)]<-"NE"
+                  myresults.all[j,(index+1)]<-"NE"
+                } 
+              } else if (fam=="gaussian") {
+                form<-as.formula(paste(exit.v,"~",colnames(mydata2)[j],DynCov))
+                model<-try(lm(form,data=mydata2))
+                if (inherits(model,"try-error")) {
+                  message("Skipped: ",exit.v," ~ ",colnames(mydata2)[j],", nd = ",nd," (",trimws(model),")")
+                  p.mat[j,(index+1)]<-"NE" 
+                  p.mat.all[j,(index+1)]<-"NE" 
+                  myresults[j,(index+1)]<-"NE"
+                  myresults.all[j,(index+1)]<-"NE"
+                }
+              } 
+              if (is.na(p.mat[j,(index+1)])) {
+                cf<-summary(model)$coefficients
+                a<-which(rownames(cf)==colnames(mydata2)[j])
+                if (length(a)!=0) {
+                  p.mat.all[j,(index+1)]<-cf[a,4]
+                  myresults.all[j,(index+1)]<-cf[a,1]
+                  if (cf[a,4]<alpha) {
+                    p.mat[j,(index+1)]<-cf[a,4]
+                    myresults[j,(index+1)]<-round(cf[a,1],2)
+                  } else {
+                    p.mat[j,(index+1)]<-"NS"
+                    myresults[j,(index+1)]<-"NS"
+                  }
+                }
+              }
+              #
+            } else if (type=="multinomial") {
+              #
+              string<-paste(temp,collapse="+")
+              #
+              if (fam=="binomial") {
+                form<-as.formula(paste("exit.v.b~",string,DynCov))
+                model<-try(glm(form,data=mydata2,family=binomial))
+                if (inherits(model,"try-error")) {
+                  message("Skipped: ",exit.v,"multinomial , nd = ",nd," (",trimws(model),")")
+                  p.mat[j,(index+1)]<-"NE"
+                  p.mat.all[j,(index+1)]<-"NE" 
+                  myresults[j,(index+1)]<-"NE"
+                  myresults.all[j,(index+1)]<-"NE" 
+                } 
+              } else if (fam=="gaussian") {
+                form<-as.formula(paste(exit.v,"~",string,DynCov))
+                model<-try(lm(form,data=mydata2))
+                if (inherits(model,"try-error")) {
+                  message("Skipped: ",exit.v,"multinomial , nd = ",nd," (",trimws(model),")")
+                  p.mat[j,(index+1)]<-"NE"
+                  p.mat.all[j,(index+1)]<-"NE" 
+                  myresults[j,(index+1)]<-"NE"
+                  myresults.all[j,(index+1)]<-"NE" 
+                } 
+              }
+              if (is.na(p.mat[j,(index+1)])) {
+                cf<-summary(model)$coefficients
+                a<-which(rownames(cf)==colnames(mydata2)[j])
+                if (length(a)!=0) {
+                  p.mat.all[j,(index+1)]<-cf[a,4] 
+                  myresults.all[j,(index+1)]<-cf[a,1] 
+                  if (cf[a,4]<alpha) {
+                    p.mat[j,(index+1)]<-cf[a,4] 
+                    myresults[j,(index+1)]<-round(cf[a,1],2) 
+                  } else {
+                    p.mat[j,(index+1)]<-"NS" 
+                    myresults[j,(index+1)]<-"NS" 
+                  }
+                }
+              }
+            }
+            #
+            # Log the model (the joint model only once per window)
+            #
+            if (type=="marginal" || j==1) {
+              what<-if (type=="marginal") colnames(mydata2)[j] else "all covariates"
+              add.log(model.line(model,base.terms,paste0("window ",nd," | ",what)))
+            }
+            #
+            # Plot nominally significant regressions
+            #
+            if(!dir.exists(file.path(exit_path,"plots_nominal"))) {
+              dir.create(file.path(exit_path,"plots_nominal")) 
+            }
+            v<-p.mat[j,(index+1)]
+            if (!is.na(v) && !(v %in% c("NS","NE"))) {
+              p1<-as.numeric(p.mat[j,(index+1)])
+              if (p1<alpha) {
+                file.name<-paste0(exit.v,"_",colnames(mydata2)[j],"_",nd,"_",fam,"_",unit.t,".png")
+                file.name<-file.path(exit_path,"plots_nominal",file.name)
+                png(file.name,width=800,height=400)
+                a<-try(crPlots(model,terms=colnames(mydata2)[j],ylab=exit.v),silent=T)
+                if (!inherits(a,"try-error")) {
+                  if (unit.t>1) {
+                    title(main=paste0("Dynamic regression for ",nd," units of ",unit.t," days (",fam,")"))  
+                  } else {
+                    title(main=paste0("Dynamic regression for ",nd," days (",fam,")"))
+                  }
+                }
+                dev.off()
+                if (inherits(a,"try-error")) unlink(file.name)
+              }  
+            }
+          }
+          index<-index+1
+        }
+        #
+      } else if (weights=="lags") {
+        #
+        #---- Estimated weights: distributed lag model over lags 0 to max(days) ---
+        #
+        maxlag<-max(days)
+        mydata2<-mydata
+        #
+        # Time and lagged exit variable as regressors (dynamic regression)
+        #
+        mydata2$t<-seq(1,nrow(mydata2),by=1)
+        dyn.terms<-c("t",same.day)
+        for (nl in seq_len(nlag)) {
+          mydata2[[paste0("Lag",nl)]]<-dplyr::lag(mydata2[[exit.v]],nl)  
+          dyn.terms<-c(dyn.terms,paste0("Lag",nl))
+        }
+        #
+        # One cross-basis for each covariate: linear in the value, smooth over the lags
+        # (one free coefficient per lag when there are fewer lags than df.lag)
+        #
+        cb<-list()
+        for (j in seq_along(temp)) {
+          arglag<-if (maxlag+1<=df.lag) list(fun="integer") else
+            list(fun="ns",knots=logknots(maxlag,df.lag-1))
+          cb[[j]]<-crossbasis(mydata[,j],lag=maxlag,argvar=list(fun="lin"),arglag=arglag)
+        }
+        cb.prefix<-make.unique(paste0("cb.",make.names(temp))) # readable and unique names
+        cb.names<-function(j) paste0(cb.prefix[j],".",seq_len(ncol(cb[[j]])))
+        for (j in seq_along(temp)) {
+          m<-matrix(unclass(cb[[j]]),nrow=nrow(mydata2))
+          for (col in seq_len(ncol(m))) mydata2[[cb.names(j)[col]]]<-m[,col]
+        }
+        y.name<-if (fam=="binomial") "exit.v.b" else exit.v
+        #
+        # Fit one model (marginal: one covariate; multinomial: all covariates)
+        #
+        fit.lags<-function(js) {
+          form<-as.formula(paste(y.name,"~",paste(c(unlist(lapply(js,cb.names)),dyn.terms),collapse="+")))
+          if (fam=="binomial") try(glm(form,data=mydata2,family=binomial)) else try(lm(form,data=mydata2))
+        }
+        if (type=="multinomial") {
+          model.all<-fit.lags(seq_along(temp))
+          add.log(model.line(model.all,dyn.terms,paste0("lags 0-",maxlag," | all covariates: ",paste(temp,collapse=", "))))
+        }
+        #
+        for (j in seq_along(temp)) {
+          model<-if (type=="marginal") fit.lags(j) else model.all
+          if (type=="marginal") add.log(model.line(model,dyn.terms,paste0("lags 0-",maxlag," | ",temp[j])))
+          ok<-!inherits(model,"try-error")
+          if (ok) {
+            b<-coef(model)[cb.names(j)]
+            ok<-!anyNA(b)
+          }
+          if (!ok) {
+            message("Skipped: ",exit.v," ~ ",temp[j]," (lags, ",type,")")
+            p.mat[j,2:(length(days)+1)]<-"NE"
+            p.mat.all[j,2:(length(days)+1)]<-"NE"
+            myresults[j,2:(length(days)+1)]<-"NE"
+            myresults.all[j,2:(length(days)+1)]<-"NE"
+            next
+          }
+          V<-vcov(model)[cb.names(j),cb.names(j),drop=FALSE] # stays a matrix with a single lag
+          if (anyNA(V)) {
+            message("Skipped: ",exit.v," ~ ",temp[j]," (lags, ",type,"): variance not estimable")
+            p.mat[j,2:(length(days)+1)]<-"NE"
+            p.mat.all[j,2:(length(days)+1)]<-"NE"
+            myresults[j,2:(length(days)+1)]<-"NE"
+            myresults.all[j,2:(length(days)+1)]<-"NE"
+            next
+          }
+          pred<-crosspred(cb[[j]],coef=b,vcov=V,at=1,cumul=TRUE,
+                          model.link=if (fam=="gaussian") "identity" else "logit")
+          effect<-pred$matfit[1,] # effect of +1 SD at lags 0..maxlag (log odds for binomial)
+          se<-pred$matse[1,]
+          for (d in seq_along(days)) {
+            est<-effect[days[d]+1]
+            pv<-2*pnorm(-abs(est/se[days[d]+1]))
+            p.mat.all[j,(d+1)]<-pv
+            myresults.all[j,(d+1)]<-est
+            if (pv<alpha) {
+              p.mat[j,(d+1)]<-pv
+              myresults[j,(d+1)]<-round(est,2)
+            } else {
+              p.mat[j,(d+1)]<-"NS"
+              myresults[j,(d+1)]<-"NS"
+            }
+          }
+          #
+          # Plot the lag-response curve when at least one lag is nominally significant
+          #
+          if(!dir.exists(file.path(exit_path,"plots_nominal"))) {
+            dir.create(file.path(exit_path,"plots_nominal")) 
+          }
+          if (any(suppressWarnings(as.numeric(p.mat.all[j,2:(length(days)+1)]))<alpha,na.rm=TRUE)) {
+            file.name<-paste0(exit.v,"_",temp[j],"_lags_",fam,"_",unit.t,".png")
+            png(file.path(exit_path,"plots_nominal",file.name),width=800,height=400)
+            lags<-0:maxlag
+            lo<-effect-1.96*se
+            hi<-effect+1.96*se
+            plot(lags,effect,type="n",ylim=range(c(lo,hi,0)),
+                 xlab=if (unit.t>1) paste("lag (units of",unit.t,"days)") else "lag (days)",
+                 ylab=if (fam=="gaussian") paste(exit.v,"(SD) per SD") else "log odds per SD",
+                 main=paste0(temp[j],": estimated lag-response (",fam,")"))
+            polygon(c(lags,rev(lags)),c(lo,rev(hi)),col="grey85",border=NA)
+            lines(lags,effect,lwd=2)
+            abline(h=0,lty=2)
+            points(days,effect[days+1],pch=19,col="firebrick")
+            dev.off()
+          }
+        }
+      }
+      #
+      # Benjamini-Hochberg over the whole table (covariates x windows)
+      #
+      cols<-2:(length(days)+1)
+      pv<-suppressWarnings(as.numeric(p.mat.all[,cols])) # "NE" becomes NA
+      p.adj<-matrix(p.adjust(pv,method="BH"),nrow=nrow(p.mat.all))
+      sig<-!is.na(p.adj) & p.adj<alpha
+      p.mat[,cols][sig]<-signif(p.adj[sig],3)
+      p.mat[,cols][!sig & !is.na(p.adj)]<-"NS"
+      myresults[,cols][!sig & !is.na(p.adj)]<-"NS"
+      #
+      # For multinomial regression, plot signed -log10 p values
+      # (above zero: positive coefficient, below zero: negative coefficient)
+      #
+      if (type=="multinomial") {
+        cols<-2:(length(days)+1)
+        cf.all<-suppressWarnings(matrix(as.numeric(myresults.all[,cols]),nrow=nrow(myresults.all)))
+        p.cap<-16 # maximum -log10(p) shown
+        lp<- -log10(pmax(p.adj,10^-p.cap))*sign(cf.all)
+        nr<-nrow(lp)
+        n.col<-ceiling(sqrt(nr))
+        n.row<-ceiling(nr/n.col)
+        file.name<-file.path(exit_path,paste0(type,"_log10P_BH_",exit.v,"_",fam,"_",unit.t,".png"))
+        png(file.name,width=4*n.col,height=3.3*n.row,units="in",res=300)
+        par(mfrow=c(n.row,n.col),mar=c(4,4,3,1),oma=c(0,0,3,0))
+        for (i in 1:nr) {
+          h<-lp[i,]
+          h[is.na(h)]<-0 # models not estimated: no bar
+          ym<-max(c(abs(h),-log10(alpha)),na.rm=TRUE)*1.1 # own scale for each panel, 10% margin
+          xlab<-if (weights=="lags") {
+            if (unit.t>1) paste("lag (units of",unit.t,"days)") else "lag (days)"
+          } else paste("units of",unit.t,"days")
+          barplot(h,names.arg=days,ylim=c(-ym,ym),main=p.mat.all[i,1],
+                  xlab=xlab,ylab="signed -log10(p)",col=ifelse(h>=0,"steelblue","firebrick"))
+          abline(h=0)
+          abline(h=c(-1,1)*-log10(alpha),col="red",lty=2)
+        }
+        mtext(paste0(exit.v,"~",data.select," (",fam,if (weights=="lags") ", estimated lags" else "",")"),
+              side=3,outer=TRUE,line=1,cex=1.3,font=2)
+        dev.off()
+      }
+      #
+      # Save
+      #
+      file.name<-paste0(type,"_reg_coeff_",exit.v,"_",fam,"_",unit.t,".csv")
+      file.name<-file.path(exit_path,file.name)
+      write.table(myresults,file=file.name,quote=F,row.names=F,col.names=T,sep=",")
+      #
+      file.name<-paste0(type,"_pval_",exit.v,"_",fam,"_",unit.t,".csv")
+      file.name<-file.path(exit_path,file.name)
+      write.table(p.mat,file=file.name,quote=F,row.names=F,col.names=T,sep=",")
+    }
+  }
+}
+#
 #
 #---- Retrieve data to plug in the LaTeX script of the paper--------------------
 #
