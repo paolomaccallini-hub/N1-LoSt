@@ -822,6 +822,10 @@ Bresser<-function() {
     mydata$date[i]=dates[i]
   }
   #
+  # sort readings chronologically
+  #
+  mydata<-mydata[order(mydata$date,decreasing=F),]
+  #
   return(mydata)
 } 
 #
@@ -1619,47 +1623,60 @@ fNIRS_func<-function(year) {
 # 
 Fitdays<-function() {
   #
-  # Read the file exported by the app. Despite the .csv extension it is a
-  # legacy Excel (.xls) workbook, so read_xls is used instead of read.csv.
+  # Read the file exported by the app (Excel .xlsx workbook, saved without extension;
+  # read_excel recognises the format from the content, so the name does not matter).
+  # If the folder contains more than one file, the most recent one is used.
   #
   current_dir <- getwd()
   sub_dir     <- "Fitdays"
   folder_path <- file.path(current_dir,"Data",sub_dir)
-  file.name   <- list.files(folder_path)
-  file.name   <- file.path(folder_path, file.name)
-  BIA <- as.data.frame(readxl::read_xls(file.name[1], col_types = "text"))
+  file.name   <- list.files(folder_path, full.names = TRUE)
+  file.name   <- file.name[which.max(file.info(file.name)$mtime)]
+  BIA <- as.data.frame(readxl::read_excel(file.name, col_types = "text"))
   names(BIA) <- make.names(names(BIA))
   #
-  # The app writes "Skeletal Muscle" and "Muscle Mass"; keep the old names
+  # Keep the names used by the old export
   #
-  names(BIA)[names(BIA) == "Skeletal.Muscle"] <- "Skeletal.muscle"
-  names(BIA)[names(BIA) == "Muscle.Mass"]     <- "Muscle.mass"
+  names(BIA)[names(BIA) == "Skeletal.Muscle"]  <- "Skeletal.muscle"
+  names(BIA)[names(BIA) == "Muscle.Mass"]      <- "Muscle.mass"
+  names(BIA)[names(BIA) == "Subcutaneous.Fat"] <- "Subcutaneous.fat"
+  names(BIA)[names(BIA) == "Body.Age"]         <- "Body.age"
   #
-  # Add epoch. Date looks like "11:33 Dec.29,2020"
+  # Order by time, so that the first measure of each day is the earliest
+  # Time looks like "Dec.8,2026 09:08"
   #
   month_abbrev <- c("Jan","Feb","Mar","Apr","May","Jun",
                     "Jul","Aug","Sep","Oct","Nov","Dec")
+  Month <- match(substr(BIA$Time, 1, 3), month_abbrev)
+  Day   <- sub("^[A-Za-z]{3}\\.([0-9]+),.*$", "\\1", BIA$Time)
+  Year  <- sub("^[^,]*,([0-9]{4}).*$", "\\1", BIA$Time)
+  Clock <- sub("^.* ", "", BIA$Time)
+  BIA <- BIA[order(as.numeric(Year), Month, as.numeric(Day), Clock), ]
   #
+  # Add epoch
+  #
+  Month <- match(substr(BIA$Time, 1, 3), month_abbrev)
+  Day   <- sub("^[A-Za-z]{3}\\.([0-9]+),.*$", "\\1", BIA$Time)
+  Year  <- sub("^[^,]*,([0-9]{4}).*$", "\\1", BIA$Time)
+  BIA$date <- NA
   for (i in 1:nrow(BIA)) {
-    Month <- substr(BIA$Date[i], 7, 9)
-    Month <- match(Month, month_abbrev)
-    Year  <- substr(BIA$Date[i], nchar(BIA$Date[i]) - 3, nchar(BIA$Date[i]))
-    Day   <- substr(BIA$Date[i], 11, nchar(BIA$Date[i]) - 5)
-    BIA$date[i] <- epoch(paste(Month, Day, Year, sep = "/"), format = "MDY")
+    BIA$date[i] <- epoch(paste(Month[i], Day[i], Year[i], sep = "/"), format = "MDY")
   }
   #
-  # Remove a few columns
+  # Remove a few columns (text columns, and WHR, which the app leaves empty)
   #
-  BIA <- subset.data.frame(BIA, select = -Date)
-  BIA <- subset.data.frame(BIA, select = -Heart.Rate)
-  BIA <- subset.data.frame(BIA, select = -Cardiac.Index)
+  BIA <- subset.data.frame(BIA, select = -Time)
   BIA <- subset.data.frame(BIA, select = -Body.age)
+  BIA <- subset.data.frame(BIA, select = -WHR)
+  BIA <- subset.data.frame(BIA, select = -Obesity.Level)
+  BIA <- subset.data.frame(BIA, select = -Body.Type)
   #
   # Remove units of measure. Note [^0-9.] and not [^0-9]: the latter deletes
-  # the decimal point and turns 90.0kg into 900. Failed readings ("- -")
-  # become NA.
+  # the decimal point and turns 90.0kg into 900. Failed readings ("--")
+  # become NA. The date column is skipped: as.character(1728000000) is "1.728e+09",
+  # which the gsub would turn into 1.72809.
   #
-  for (j in 1:ncol(BIA)) {
+  for (j in which(names(BIA) != "date")) { # date is already a number (see below)
     BIA[, j] <- gsub("[^0-9.]", "", as.character(BIA[, j]))
     BIA[, j][BIA[, j] == "" | BIA[, j] == "."] <- NA
     BIA[, j] <- as.numeric(BIA[, j])

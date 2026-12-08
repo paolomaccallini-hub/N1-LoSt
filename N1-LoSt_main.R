@@ -446,6 +446,31 @@ BG<-Tenmars()
 #
 Bresser.data<-Bresser()
 #
+#---- Use Bresser and Tenmars data to fill NAs --------------------------------- 
+#
+for (v in c("TA","RH","AH")) {
+  col<-paste0(v,".out")                          # column to fill in Bresser.data
+  index<-which(is.na(Bresser.data[[col]]))       # missing days for this variable
+  print(index)
+  if (length(index)>0) {
+    m<-match(Bresser.data$date[index],BG$date)   # row of BG with the same date (NA if none)
+    Bresser.data[[col]][index]<-BG[[v]][m]
+  }
+}
+#
+#---- Use Bresser data to fill NAs in Tenmars data (after its start) ----------
+#
+for (v in c("TA","RH","AH")) {
+  col<-paste0(v,".out")                                   # matching column in Bresser.data
+  start<-min(BG$date[!is.na(BG[[v]])])                    # first day with Tenmars data for v
+  index<-which(is.na(BG[[v]]) & BG$date>=start)           # gaps after the start
+  print(index)
+  if (length(index)>0) {
+    m<-match(BG$date[index],Bresser.data$date)            # same day in Bresser.data (NA if none)
+    BG[[v]][index]<-Bresser.data[[col]][m]
+  }
+}
+#
 #---- Data from Open Weather API -------------------
 #
 ##--- Read saved data and retrieve missing days --------------------------------
